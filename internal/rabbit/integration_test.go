@@ -93,6 +93,33 @@ func TestStoreAndPublisher(t *testing.T) {
 	if fresh, err := st.SaveInbound(ctx, relabelled, &store.OutboxEvent{AMQPMessageID: "other-id", Chat: relabelled.Chat, Event: "created", Payload: payload}); err != nil || fresh {
 		t.Fatalf("redelivery under another chat id not deduplicated: %v %v", fresh, err)
 	}
+	// ── a message the gateway sent: an edit and a deletion are recorded on it, never on someone else's ──
+	sentBody := "перший текст"
+	if err := st.SaveSent(ctx, store.Message{Chat: chat, ID: "3EB0OWN", Sender: "380500000009@c.us", Time: time.Now(), Type: "video",
+		Body: &sentBody, HasMedia: true, Raw: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveSentEdit(ctx, chat, "3EB0OWN", "виправлено", []byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.FindMessage(ctx, chat, "3EB0OWN"); err != nil || !got.FromMe || *got.Body != "виправлено" || string(got.Raw) != "\x02" || got.Type != "video" {
+		t.Fatalf("edit not recorded: %+v %v", got, err)
+	}
+	if err := st.SaveSentEdit(ctx, chat, "3EB0TEST", "чуже", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.FindMessage(ctx, chat, "3EB0TEST"); *got.Body != body {
+		t.Fatalf("an inbound message was edited as own: %q", *got.Body)
+	}
+	if _, err := st.SaveEvent(ctx, chat, "3EB0OWN", nil, "revoked", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.FindMessage(ctx, chat, "3EB0OWN"); got.Type != "revoked" || *got.Body != "виправлено" {
+		t.Fatalf("deletion not recorded: %+v", got)
+	}
+	if n, _, _ := st.OutboxBacklog(ctx); n != 1 {
+		t.Fatalf("own changes owed an event: backlog = %d", n)
+	}
 	// concurrent starts migrate without racing
 	errs := make(chan error, 3)
 	for i := 0; i < 3; i++ {

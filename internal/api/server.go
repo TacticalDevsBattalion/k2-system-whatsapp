@@ -68,6 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /messages/send-with-files", s.postSendWithFiles)
 	mux.HandleFunc("POST /messages/chat/send", s.postChatSend)
 	mux.HandleFunc("POST /messages/chat/send-with-files", s.postChatSendWithFiles)
+	mux.HandleFunc("POST /messages/chat/edit", s.postChatEdit)
+	mux.HandleFunc("POST /messages/chat/revoke", s.postChatRevoke)
 	// Дії сторінки (reportAction @k2/security). Власного фронту в шлюзу немає; приймає лише від викликача з
 	// X-K2-Caller (інакше 401), як і решта — без перевірки особи.
 	mux.Handle("POST "+k2security.AuditEventsPath, k2security.AuditEventsHandler(s.auditOptions()))
@@ -392,6 +394,59 @@ func (s *Server) postChatSendWithFiles(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// changeBody — an edit (with message) or a deletion of a message this gateway sent.
+type changeBody struct {
+	ChatID         string `json:"chatId"`
+	MessageID      string `json:"messageId"`
+	Message        string `json:"message"`
+	IdempotencyKey string `json:"idempotencyKey"`
+}
+
+func (s *Server) postChatEdit(w http.ResponseWriter, r *http.Request) {
+	var b changeBody
+	if !decode(w, r, &b) {
+		return
+	}
+	note(r, "message.edit", changeDetails(b, true))
+	if !changeValid(w, r, b, true) {
+		return
+	}
+	s.idempotent(w, r, b.IdempotencyKey, func(ctx context.Context) (wa.SendResult, error) {
+		return s.wa.EditMessage(ctx, b.ChatID, b.MessageID, b.Message)
+	})
+}
+
+func (s *Server) postChatRevoke(w http.ResponseWriter, r *http.Request) {
+	var b changeBody
+	if !decode(w, r, &b) {
+		return
+	}
+	note(r, "message.revoke", changeDetails(b, false))
+	if !changeValid(w, r, b, false) {
+		return
+	}
+	s.idempotent(w, r, b.IdempotencyKey, func(ctx context.Context) (wa.SendResult, error) {
+		return s.wa.RevokeMessage(ctx, b.ChatID, b.MessageID)
+	})
+}
+
+func changeValid(w http.ResponseWriter, r *http.Request, b changeBody, edit bool) bool {
+	switch {
+	case strings.TrimSpace(b.ChatID) == "":
+		refuse(r, "VALIDATION_ERROR", "не вказано чат (chatId)")
+		validation(w, map[string]any{"body.chatId": map[string]string{"message": "'chatId' is required"}})
+	case strings.TrimSpace(b.MessageID) == "":
+		refuse(r, "VALIDATION_ERROR", "не вказано повідомлення (messageId)")
+		validation(w, map[string]any{"body.messageId": map[string]string{"message": "'messageId' is required"}})
+	case edit && strings.TrimSpace(b.Message) == "":
+		refuse(r, "VALIDATION_ERROR", "немає нового тексту (message)")
+		validation(w, map[string]any{"body.message": map[string]string{"message": "'message' is required"}})
+	default:
+		return true
+	}
+	return false
+}
+
 func (s *Server) multipart(w http.ResponseWriter, r *http.Request) (func(string) string, []wa.Attachment, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if err := r.ParseMultipartForm(maxBody); err != nil {
@@ -514,6 +569,21 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, http.StatusBadRequest, "BAD_ATTACHMENT", "Invalid attachment: "+err.Error(), nil)
 	case errors.Is(err, wa.ErrEmptyMessage):
 		validation(w, map[string]any{"body.message": map[string]string{"message": "'message' or at least one file is required"}})
+	case errors.Is(err, wa.ErrInvalidMessageID):
+		validation(w, map[string]any{"body.messageId": map[string]string{"message": "not a message id: use the 'messageId' a send answered"}})
+	case errors.Is(err, wa.ErrMessageNotFound):
+		writeErr(w, http.StatusNotFound, "WA_MESSAGE_NOT_FOUND",
+			"No such message of this gateway in the chat: never sent here, already deleted, or older than the history it keeps.", nil)
+	case errors.Is(err, wa.ErrNotOwnMessage):
+		writeErr(w, http.StatusForbidden, "WA_NOT_OWN_MESSAGE", "Only messages this gateway sent can be edited or deleted.", nil)
+	case errors.Is(err, wa.ErrNotEditable):
+		writeErr(w, http.StatusUnprocessableEntity, "WA_NOT_EDITABLE", "This message has no text or caption to edit.", nil)
+	case errors.Is(err, wa.ErrEditWindowPassed):
+		writeErr(w, http.StatusUnprocessableEntity, "WA_EDIT_WINDOW_PASSED",
+			"WhatsApp shows edits made within 15 minutes of the send. Send the correction as a reply.", nil)
+	case errors.Is(err, wa.ErrRevokeWindowPassed):
+		writeErr(w, http.StatusUnprocessableEntity, "WA_REVOKE_WINDOW_PASSED",
+			"WhatsApp deletes a message for everyone only within about two days of the send.", nil)
 	case errors.As(err, &se):
 		s.log.Warn("Send failed", "path", r.URL.Path, "err", err)
 		k2security.NoteAudit(r, k2security.AuditNote{Error: err})

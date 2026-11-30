@@ -218,12 +218,8 @@ func (m *Manager) dispatch(ctx context.Context, cli *whatsmeow.Client, to types.
 			return res, &SendError{err}
 		}
 		res.SentMessages++
-		key := ids.MessageKey{FromMe: true, Chat: chat, ID: resp.ID}
-		if to.Server == types.GroupServer || to.Server == types.BroadcastServer {
-			key.Participant = ids.FromJID(cli.Store.ID.ToNonAD())
-		}
 		if i == 0 {
-			res.MessageID = key.String()
+			res.MessageID = m.ownKey(cli, to, chat, resp.ID)
 		}
 		m.recordSent(ctx, cli, chat, resp, o.msg)
 	}

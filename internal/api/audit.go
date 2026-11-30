@@ -107,6 +107,18 @@ func sendDetails(kind, to, message string, files []attachmentInfo, quoted, idemK
 	return d
 }
 
+// changeDetails — правка чи видалення: чат, повідомлення, довжина нового тексту, ключ ідемпотентності.
+func changeDetails(b changeBody, edit bool) map[string]any {
+	d := map[string]any{"to": strings.TrimSpace(b.ChatID), "to_kind": "chat", "message_id": strings.TrimSpace(b.MessageID)}
+	if edit {
+		d["message_length"] = len([]rune(b.Message))
+	}
+	if k := strings.TrimSpace(b.IdempotencyKey); k != "" {
+		d["idempotency_key"] = k
+	}
+	return d
+}
+
 type attachmentInfo struct {
 	Filename string `json:"filename,omitempty"`
 	Mimetype string `json:"mimetype,omitempty"`
@@ -165,6 +177,18 @@ func failReason(err error) string {
 		return "непридатне вкладення: " + err.Error()
 	case errors.Is(err, wa.ErrEmptyMessage):
 		return "немає ні тексту, ні файлів"
+	case errors.Is(err, wa.ErrInvalidMessageID):
+		return "неправильний id повідомлення"
+	case errors.Is(err, wa.ErrMessageNotFound):
+		return "такого повідомлення шлюзу в чаті немає (не надсилалось, видалене чи старше за історію)"
+	case errors.Is(err, wa.ErrNotOwnMessage):
+		return "повідомлення надіслав не шлюз — змінювати не можна"
+	case errors.Is(err, wa.ErrNotEditable):
+		return "у повідомлення немає тексту чи підпису"
+	case errors.Is(err, wa.ErrEditWindowPassed):
+		return "минуло 15 хв — WhatsApp правку не покаже"
+	case errors.Is(err, wa.ErrRevokeWindowPassed):
+		return "минуло два дні — WhatsApp не видалить для всіх"
 	case errors.As(err, &se):
 		return "WhatsApp не прийняв повідомлення: " + err.Error()
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

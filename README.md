@@ -21,6 +21,11 @@ Swagger UI at **`GET /docs`**, raw spec at `GET /openapi.json` (both honour `PAT
 - `POST /messages/send`, `POST /messages/send-with-files` — to a phone number (JSON with base64 files / multipart).
 - `POST /messages/chat/send`, `POST /messages/chat/send-with-files` — to a chat id; the only way to reach a group.
   `quotedMessageId` sends a reply; `idempotencyKey` makes a retry safe (200 `deduplicated` replay, 409 while in flight).
+- `POST /messages/chat/edit` `{chatId, messageId, message}`, `POST /messages/chat/revoke` `{chatId, messageId}` (2.4.0)
+  — edit the text or caption of a message this gateway sent, or delete it for everyone; `messageId` is what the send
+  answered. WhatsApp shows an edit only within 15 minutes of the send (`422 WA_EDIT_WINDOW_PASSED` after that) and
+  deletes for everyone within about two days (`422 WA_REVOKE_WINDOW_PASSED`); someone else's message is
+  `403 WA_NOT_OWN_MESSAGE`, one the gateway doesn't know `404 WA_MESSAGE_NOT_FOUND`. `idempotencyKey` as in a send.
 - `GET /chats` — chat ids (`@g.us`, `@c.us`, `@lid`, `@newsletter`, `status@broadcast`) with names and whether the
   forward allowlist takes them.
 - `GET /health` (liveness, always 200), `GET /health/owner` (readiness: 200 on the replica that owns the session),
@@ -51,7 +56,7 @@ Filebeat → `sec-k2audit-*` → Варта: хто, коли, що, стату�
   `X-Forwarded-For` від ingress). `K2_ENVIRONMENT` → `service.environment`.
 - **`NoteAudit`:** `message.send` (адресат, `to_kind` number/chat, `type` text/media, `message_length`, файли,
   `quoted_message_id`, `idempotency_key`, після відправки `chat_id`/`message_id` чи `deduplicated`; для multipart —
-  ще `message`), `session.login`/`logout`/`pair_code`/`qr_view`, `chats.list` (`count`); причини відмов — у `fail()`
+  ще `message`), `message.edit`/`message.revoke` (чат, `message_id`, довжина нового тексту, ключ), `session.login`/`logout`/`pair_code`/`qr_view`, `chats.list` (`count`); причини відмов — у `fail()`
   (`failReason`), `ownerOr503`, валідації, 409 «в дорозі».
 - **Не пишуться:** `/health`, `/health/*`, `/ready`, `/docs…`, `/openapi.json`, `OPTIONS`, `HEAD`.
 - `POST /k2-security/audit` — дії сторінки (лише з `X-K2-Caller`, інакше 401).

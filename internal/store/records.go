@@ -106,6 +106,13 @@ func (s *Store) SaveSent(ctx context.Context, m Message) error {
 	return err
 }
 
+// SaveSentEdit records the new text of a message this gateway edited, and the message as it reads
+// now: what a later reply quotes and a later edit starts from.
+func (s *Store) SaveSentEdit(ctx context.Context, chat, id, body string, raw []byte) error {
+	_, err := s.Pool.Exec(ctx, `update wa_messages set body = $3, raw = $4 where chat_id = $1 and id = $2 and from_me`, chat, id, body, raw)
+	return err
+}
+
 // FindMessage looks a message up by stanza id, preferring the given chat (the same message can
 // sit under its @lid and its @c.us id).
 func (s *Store) FindMessage(ctx context.Context, chat, id string) (Message, error) {

@@ -430,6 +430,64 @@
             "$ref": "#/components/schemas/WhatsAppStatus"
           }
         }
+      },
+      "EditChatMessageDto": {
+        "description": "Edit of a message this gateway sent: its text, or the caption of its photo, video or document.",
+        "properties": {
+          "chatId": {
+            "type": "string",
+            "description": "The chat the message was sent to, as in the send.",
+            "example": "120363412778233770@g.us"
+          },
+          "messageId": {
+            "type": "string",
+            "description": "The `messageId` the send answered with. Only messages this gateway sent can be changed.",
+            "example": "true_120363412778233770@g.us_3EB0C767D26A8B0F1E2A_380501234567@c.us"
+          },
+          "message": {
+            "type": "string",
+            "description": "The new text. It replaces the old one whole; the file of a media message stays.",
+            "example": "Виправлення: Подавлено РЕБ"
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Caller-supplied key that makes the call idempotent, as in a send. Retrying with the same key\nreturns the original result instead of changing the message again.",
+            "example": "kk-report:3f1c…:2"
+          }
+        },
+        "required": [
+          "chatId",
+          "messageId",
+          "message"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "RevokeChatMessageDto": {
+        "description": "Deletion for everyone of a message this gateway sent.",
+        "properties": {
+          "chatId": {
+            "type": "string",
+            "description": "The chat the message was sent to, as in the send.",
+            "example": "120363412778233770@g.us"
+          },
+          "messageId": {
+            "type": "string",
+            "description": "The `messageId` the send answered with. Only messages this gateway sent can be changed.",
+            "example": "true_120363412778233770@g.us_3EB0C767D26A8B0F1E2A_380501234567@c.us"
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Caller-supplied key that makes the call idempotent, as in a send. Retrying with the same key\nreturns the original result instead of changing the message again.",
+            "example": "kk-report:3f1c…:2"
+          }
+        },
+        "required": [
+          "chatId",
+          "messageId"
+        ],
+        "type": "object",
+        "additionalProperties": false
       }
     },
     "securitySchemes": {
@@ -880,6 +938,172 @@
                   "chatId",
                   "files"
                 ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/messages/chat/edit": {
+      "post": {
+        "operationId": "EditChatMessage",
+        "responses": {
+          "202": {
+            "description": "Done — `messageId` is the changed message's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendMessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "WA_NOT_OWN_MESSAGE — the message was not sent by this gateway",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "WA_MESSAGE_NOT_FOUND — no such message of this gateway in the chat: never sent there, deleted, or older than the history it keeps (`WHATSAPP_HISTORY_RETENTION_SEC`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A call with the same idempotency key is in flight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed; WA_EDIT_WINDOW_PASSED — more than 15 minutes since the send; WA_NOT_EDITABLE — no text or caption (audio, a sticker)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WhatsApp client not connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "description": "Edit a message this gateway sent: the text, or the caption of a photo, video or document\n(the file stays). Recipients see it marked as edited.\n\nWhatsApp shows an edit only within **15 minutes** of the send; later the call answers\n`422 WA_EDIT_WINDOW_PASSED` and nothing is sent — send the correction as a reply\n(`quotedMessageId`) instead.",
+        "tags": [
+          "Messages"
+        ],
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditChatMessageDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/messages/chat/revoke": {
+      "post": {
+        "operationId": "RevokeChatMessage",
+        "responses": {
+          "202": {
+            "description": "Done — `messageId` is the changed message's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendMessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "WA_NOT_OWN_MESSAGE — the message was not sent by this gateway",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "WA_MESSAGE_NOT_FOUND — no such message of this gateway in the chat, or older than the history it keeps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A call with the same idempotency key is in flight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed; WA_REVOKE_WINDOW_PASSED — more than two days since the send",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WhatsApp client not connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete a message this gateway sent, for everyone in the chat: it reads «This message was\ndeleted». A message already deleted answers as done. WhatsApp deletes for everyone only within\nabout **two days** of the send; later the call answers `422 WA_REVOKE_WINDOW_PASSED`.",
+        "tags": [
+          "Messages"
+        ],
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeChatMessageDto"
               }
             }
           }
