@@ -13,9 +13,11 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
+	k2security "github.com/TacticalDevsBattalion/kk-security-lib/go"
 	swaggerFiles "github.com/swaggo/files/v2"
 
 	"github.com/TacticalDevsBattalion/k2-system-whatsapp/internal/config"
@@ -42,10 +44,12 @@ type Server struct {
 	health Health
 	log    *slog.Logger
 	spec   []byte
+	// auditOut — куди йде журнал дій (k2.audit): stdout, у тестах — буфер.
+	auditOut io.Writer
 }
 
 func New(cfg config.Config, m *wa.Manager, st *store.Store, h Health, log *slog.Logger, version string) *Server {
-	return &Server{cfg: cfg, wa: m, st: st, health: h, log: log, spec: specFor(cfg.PathBase, version)}
+	return &Server{cfg: cfg, wa: m, st: st, health: h, log: log, spec: specFor(cfg.PathBase, version), auditOut: os.Stdout}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -64,6 +68,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /messages/send-with-files", s.postSendWithFiles)
 	mux.HandleFunc("POST /messages/chat/send", s.postChatSend)
 	mux.HandleFunc("POST /messages/chat/send-with-files", s.postChatSendWithFiles)
+	// Дії сторінки (reportAction @k2/security). Власного фронту в шлюзу немає; приймає лише від викликача з
+	// X-K2-Caller (інакше 401), як і решта — без перевірки особи.
+	mux.Handle("POST "+k2security.AuditEventsPath, k2security.AuditEventsHandler(s.auditOptions()))
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(s.spec)
@@ -82,7 +89,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("Route not found: %s %s", r.Method, r.URL.Path), nil)
 	})
-	return s.recoverer(pathBase(s.cfg.PathBase, cors(s.cfg.APIDocsOrigin, mux)))
+	// Журнал дій — прямо над мультиплексором (без r.WithContext між ними), щоб маршрут був шаблоном ServeMux;
+	// PATH_BASE знято до нього, паніку він записує й пробрасує далі до recoverer.
+	return s.recoverer(pathBase(s.cfg.PathBase, k2security.Audit(cors(s.cfg.APIDocsOrigin, mux), s.auditOptions())))
 }
 
 // pathBase strips PATH_BASE like ASP.NET UsePathBase: /whatsapp/messages/send and /messages/send
@@ -172,7 +181,8 @@ func (s *Server) sessionState() map[string]any {
 	return st
 }
 
-func (s *Server) getQR(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) getQR(w http.ResponseWriter, r *http.Request) {
+	note(r, "session.qr_view", nil)
 	png := s.wa.QR()
 	if png == nil {
 		writeErr(w, http.StatusNotFound, "QR_NOT_AVAILABLE", fmt.Sprintf("No QR pending (WhatsApp status: %s)", s.wa.Status()), nil)
@@ -188,17 +198,22 @@ func (s *Server) getSession(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.ownerOr503(w) {
+	note(r, "session.login", map[string]any{"status_before": s.wa.Status()})
+	if !s.ownerOr503(w, r) {
 		return
 	}
 	if _, err := s.wa.Login(r.Context()); err != nil {
 		s.log.Warn("Login did not start", "err", err)
+		k2security.NoteAudit(r, k2security.AuditNote{Reason: "вхід не почався: " + err.Error()})
 	}
-	writeJSON(w, http.StatusOK, s.sessionState())
+	st := s.sessionState()
+	note(r, "", map[string]any{"status_after": st["status"], "qr_pending": st["qrPending"]})
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) postLogout(w http.ResponseWriter, r *http.Request) {
-	if !s.ownerOr503(w) {
+	note(r, "session.logout", map[string]any{"status_before": s.wa.Status()})
+	if !s.ownerOr503(w, r) {
 		return
 	}
 	unlinked, err := s.wa.Logout(r.Context())
@@ -208,6 +223,7 @@ func (s *Server) postLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	st := s.sessionState()
 	st["deviceUnlinked"] = unlinked
+	note(r, "", map[string]any{"device_unlinked": unlinked, "status_after": st["status"]})
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -223,7 +239,8 @@ func (s *Server) getSessionQR(w http.ResponseWriter, r *http.Request) {
 
 // postPairCode is new in 2.0: link by a code typed on the phone instead of scanning the QR.
 func (s *Server) postPairCode(w http.ResponseWriter, r *http.Request) {
-	if !s.ownerOr503(w) {
+	note(r, "session.pair_code", nil)
+	if !s.ownerOr503(w, r) {
 		return
 	}
 	var body struct {
@@ -239,15 +256,18 @@ func (s *Server) postPairCode(w http.ResponseWriter, r *http.Request) {
 		return -1
 	}, body.PhoneNumber)
 	if len(digits) < 8 {
+		refuse(r, "VALIDATION_ERROR", "номер телефону для прив'язки не в міжнародному форматі")
 		validation(w, map[string]any{"body.phoneNumber": map[string]string{"message": "phone number in international format is required"}})
 		return
 	}
 	code, err := s.wa.PairCode(r.Context(), digits)
 	if err != nil {
 		if errors.Is(err, wa.ErrNoPendingLogin) {
+			refuse(r, "SESSION_LINKED", "сесія вже прив'язана чи підключається — спершу вийти")
 			writeErr(w, http.StatusConflict, "SESSION_LINKED", "The session is already linked or connecting; log out first.", nil)
 			return
 		}
+		k2security.NoteAudit(r, k2security.AuditNote{Error: err, Details: map[string]any{"code": "WA_PAIR_FAILED"}})
 		writeErr(w, http.StatusBadGateway, "WA_PAIR_FAILED", "Pairing code request failed: "+err.Error(), nil)
 		return
 	}
@@ -255,10 +275,11 @@ func (s *Server) postPairCode(w http.ResponseWriter, r *http.Request) {
 }
 
 // ownerOr503 refuses session changes on a standby replica: only the owner holds the session.
-func (s *Server) ownerOr503(w http.ResponseWriter) bool {
+func (s *Server) ownerOr503(w http.ResponseWriter, r *http.Request) bool {
 	if s.health.Owner() {
 		return true
 	}
+	refuse(r, "WA_NOT_READY", "ця репліка в очікуванні: сесією WhatsApp володіє інша")
 	writeErr(w, http.StatusServiceUnavailable, "WA_NOT_READY", "This replica is on standby: another one owns the WhatsApp session.", nil)
 	return false
 }
@@ -266,11 +287,13 @@ func (s *Server) ownerOr503(w http.ResponseWriter) bool {
 // ── chats ───────────────────────────────────────────────────────────────────
 
 func (s *Server) getChats(w http.ResponseWriter, r *http.Request) {
+	note(r, "chats.list", nil)
 	list, err := s.wa.ListChats(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	note(r, "", map[string]any{"count": len(list.Chats)})
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -296,7 +319,9 @@ func (s *Server) postSend(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
+	note(r, "message.send", sendDetails("number", deref(b.PhoneNumber), b.Message, filesInfo(b.Files), "", b.IdempotencyKey))
 	if b.PhoneNumber == nil || strings.TrimSpace(*b.PhoneNumber) == "" {
+		refuse(r, "VALIDATION_ERROR", "не вказано номер отримувача (phoneNumber)")
 		validation(w, map[string]any{"body.phoneNumber": map[string]string{"message": "'phoneNumber' is required"}})
 		return
 	}
@@ -314,7 +339,9 @@ func (s *Server) postChatSend(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
+	note(r, "message.send", sendDetails("chat", deref(b.ChatID), b.Message, filesInfo(b.Files), b.QuotedMessageID, b.IdempotencyKey))
 	if b.ChatID == nil || strings.TrimSpace(*b.ChatID) == "" {
+		refuse(r, "VALIDATION_ERROR", "не вказано чат отримувача (chatId)")
 		validation(w, map[string]any{"body.chatId": map[string]string{"message": "'chatId' is required"}})
 		return
 	}
@@ -333,7 +360,11 @@ func (s *Server) postSendWithFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	phone := form("phoneNumber")
+	note(r, "message.send", sendDetails("number", phone, form("message"), attachmentsInfo(files), "", form("idempotencyKey")))
+	// multipart у журнал тілом не потрапляє — текст повідомлення окремо.
+	note(r, "", map[string]any{"message": form("message")})
 	if phone == "" {
+		refuse(r, "VALIDATION_ERROR", "не вказано номер отримувача (phoneNumber)")
 		validation(w, map[string]any{"phoneNumber": map[string]string{"message": "'phoneNumber' is required"}})
 		return
 	}
@@ -348,7 +379,11 @@ func (s *Server) postChatSendWithFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chatID := form("chatId")
+	note(r, "message.send", sendDetails("chat", chatID, form("message"), attachmentsInfo(files), form("quotedMessageId"), form("idempotencyKey")))
+	// multipart у журнал тілом не потрапляє — текст повідомлення окремо.
+	note(r, "", map[string]any{"message": form("message")})
 	if chatID == "" {
+		refuse(r, "VALIDATION_ERROR", "не вказано чат отримувача (chatId)")
 		validation(w, map[string]any{"chatId": map[string]string{"message": "'chatId' is required"}})
 		return
 	}
@@ -420,12 +455,14 @@ func (s *Server) idempotent(w http.ResponseWriter, r *http.Request, rawKey strin
 			s.fail(w, r, err)
 			return
 		}
+		noteSent(r, res)
 		writeJSON(w, http.StatusAccepted, res)
 		return
 	}
 	prev, err := s.st.ClaimKey(r.Context(), key, s.cfg.InFlightTimeout)
 	switch {
 	case errors.Is(err, store.ErrInFlight):
+		refuse(r, "WA_SEND_IN_FLIGHT", "надсилання з цим ключем ідемпотентності ще триває")
 		writeErr(w, http.StatusConflict, "WA_SEND_IN_FLIGHT",
 			fmt.Sprintf("A send with idempotency key '%s' is already in progress. Retry once it settles.", key), nil)
 		return
@@ -433,6 +470,7 @@ func (s *Server) idempotent(w http.ResponseWriter, r *http.Request, rawKey strin
 		s.fail(w, r, err)
 		return
 	case prev != nil:
+		note(r, "", map[string]any{"deduplicated": true, "chat_id": prev.Chat, "message_id": prev.MessageID})
 		writeJSON(w, http.StatusOK, wa.SendResult{Success: true, ChatID: prev.Chat, SentMessages: prev.SentMessages,
 			MessageID: prev.MessageID, Deduplicated: true})
 		return
@@ -450,12 +488,14 @@ func (s *Server) idempotent(w http.ResponseWriter, r *http.Request, rawKey strin
 	}); err != nil {
 		s.log.Error("Send delivered but its idempotency key was not recorded", "key", key, "err", err)
 	}
+	noteSent(r, res)
 	writeJSON(w, http.StatusAccepted, res)
 }
 
 // fail maps an error to the 1.x code.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var se *wa.SendError
+	k2security.NoteAudit(r, k2security.AuditNote{Reason: failReason(err)})
 	switch {
 	case errors.Is(err, wa.ErrNotLoggedIn), errors.Is(err, wa.ErrNotStarted):
 		writeErr(w, http.StatusServiceUnavailable, "WA_NOT_LOGGED_IN", fmt.Sprintf(
@@ -476,11 +516,13 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		validation(w, map[string]any{"body.message": map[string]string{"message": "'message' or at least one file is required"}})
 	case errors.As(err, &se):
 		s.log.Warn("Send failed", "path", r.URL.Path, "err", err)
+		k2security.NoteAudit(r, k2security.AuditNote{Error: err})
 		writeErr(w, http.StatusBadGateway, "WA_SEND_FAILED", "Failed to send WhatsApp message: "+err.Error(), nil)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeErr(w, http.StatusServiceUnavailable, "WA_NOT_READY", "Request cancelled before WhatsApp answered.", nil)
 	default:
 		s.log.Error("Unhandled error", "method", r.Method, "path", r.URL.Path, "err", err)
+		k2security.NoteAudit(r, k2security.AuditNote{Error: err})
 		writeErr(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
 	}
 }

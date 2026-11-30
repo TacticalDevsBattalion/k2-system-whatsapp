@@ -31,6 +31,8 @@ data:
   # «Try it out» Документації API: CORS (з credentials) лише для цього origin, без сторінок /docs і спеки.
   API_DOCS_ORIGIN: https://api-docs.kub.k2.lan
   LOG_LEVEL: "info"
+  # service.environment у журналі дій (k2.audit → sec-k2audit-*), як у подіях безпеки інших застосунків.
+  K2_ENVIRONMENT: "prod"
   # Names the session (and its owner lock). Two instances with different ids keep separate devices.
   WHATSAPP_CLIENT_ID: "default"
   # Minimum gap between outbound messages (ban risk).

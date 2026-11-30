@@ -47,6 +47,15 @@ jobs:
             -c "create role wa_reader login password 'test'" \
             -c "create schema wa_reader authorization wa_reader" \
             -c "alter role wa_reader set search_path = wa_reader"
+      # kk-security-lib/go — приватний: токен з read-доступом до TacticalDevsBattalion/kk-security-lib
+      # (секрет K2_GO_MODULES_TOKEN), лише для git на час завантаження модулів.
+      - name: Private modules (kk-security-lib)
+        env:
+          GOPRIVATE: github.com/TacticalDevsBattalion/*
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.K2_GO_MODULES_TOKEN }}@github.com/TacticalDevsBattalion/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/TacticalDevsBattalion/
+        run: go mod download
       - name: Vet
         run: go vet ./...
       - name: Unit and integration tests

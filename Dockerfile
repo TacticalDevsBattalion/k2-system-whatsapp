@@ -9,9 +9,17 @@ FROM ${REGISTRY}/node:26 AS k2ca
 
 FROM ${REGISTRY}/golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
-ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
+ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPRIVATE=github.com/TacticalDevsBattalion/*
 COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked go mod download
+# kk-security-lib/go (k2security, журнал дій) — приватний репо, Go-проксі в Nexus немає: go бере його з GitHub
+# git-ом за токеном з read-доступом (BuildKit secret: `docker build --secret id=github_token,env=GITHUB_TOKEN …`).
+# Токен — лише змінними git на час цього RUN: ні в шарі, ні в ~/.gitconfig, ні в образі. Інші модулі — proxy.golang.org.
+RUN apk add --no-cache git
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked --mount=type=secret,id=github_token,required=true \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/github_token)@github.com/TacticalDevsBattalion/.insteadOf" \
+    GIT_CONFIG_VALUE_0=https://github.com/TacticalDevsBattalion/ \
+    go mod download
 COPY VERSION ./
 COPY cmd ./cmd
 COPY internal ./internal

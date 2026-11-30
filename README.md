@@ -39,6 +39,25 @@ could not find.
 
 No endpoint requires a token: keep the gateway on the internal network.
 
+## Журнал дій (`k2.audit`, з 2.3.0)
+
+Кожен запит — одна ECS-подія рядком JSON у stdout (`k2security.Audit` з `kk-security-lib/go`, spec §10) →
+Filebeat → `sec-k2audit-*` → Варта: хто, коли, що, статус, тіло запиту (секрети — `***`), тіло відповіді при
+≥ 400, причина відмови, паніка зі стеком. Адаптер стоїть у `internal/api/server.go` (`Handler()`) прямо над
+`ServeMux`, після зняття `PATH_BASE` (маршрут — шаблон мультиплексора); налаштування — `internal/api/audit.go`.
+
+- **Хто:** шлюз без входу, тож особа — заголовок `X-K2-Caller: <сервіс>` від самого викликача
+  (`user.name = service:<сервіс>`, «не перевірено»); без нього — анонімно з `source.ip` (под або останній запис
+  `X-Forwarded-For` від ingress). `K2_ENVIRONMENT` → `service.environment`.
+- **`NoteAudit`:** `message.send` (адресат, `to_kind` number/chat, `type` text/media, `message_length`, файли,
+  `quoted_message_id`, `idempotency_key`, після відправки `chat_id`/`message_id` чи `deduplicated`; для multipart —
+  ще `message`), `session.login`/`logout`/`pair_code`/`qr_view`, `chats.list` (`count`); причини відмов — у `fail()`
+  (`failReason`), `ownerOr503`, валідації, 409 «в дорозі».
+- **Не пишуться:** `/health`, `/health/*`, `/ready`, `/docs…`, `/openapi.json`, `OPTIONS`, `HEAD`.
+- `POST /k2-security/audit` — дії сторінки (лише з `X-K2-Caller`, інакше 401).
+- Модуль приватний: локально `GOPRIVATE=github.com/TacticalDevsBattalion/*`; образ — з BuildKit-секретом
+  `github_token` (див. нижче); CI — секрет `K2_GO_MODULES_TOKEN`.
+
 ## RabbitMQ events (unchanged from 1.x)
 
 Durable **headers** exchange `RABBITMQ_EXCHANGE`, headers `chatId` and `event`, JSON body:
@@ -81,6 +100,7 @@ is sent or published before that, so two owners never overlap. If Postgres stays
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | — (required) | Postgres DSN; tables go to the role's `search_path` |
+| `K2_ENVIRONMENT` | `development` | `service.environment` in the `k2.audit` journal (`prod` in `deploy.yaml`) |
 | `PORT`, `PATH_BASE`, `LOG_LEVEL` | `3000`, `""`, `info` | `PATH_BASE` is stripped like ASP.NET `UsePathBase` |
 | `API_DOCS_ORIGIN` | `""` | exact origin of the API docs site (`https://api-docs.kub.k2.lan`): CORS with credentials for it only, on the API routes (not `/docs`, `/openapi.json`); empty = no CORS |
 | `WHATSAPP_CLIENT_ID` | `default` | names the session and its owner lock |
@@ -103,7 +123,8 @@ WA_TEST_DATABASE_URL=postgres://wa_reader:…@localhost:5432/whatsapp \
 WA_TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672/ \
   go test -race -tags integration ./...         # + outbox, owner lock, idempotency against real services
 DATABASE_URL=postgres://… go run ./cmd/wa-reader  # then open /qr and scan it
-docker build --add-host k2:10.20.50.25 --pull -t wa-reader .
+GITHUB_TOKEN=$(gh auth token) docker build --secret id=github_token,env=GITHUB_TOKEN \
+  --add-host k2:10.20.50.25 --pull -t wa-reader .   # token: read access to kk-security-lib
 ```
 
 Layout: `cmd/wa-reader` (start order, shutdown), `internal/api` (REST, OpenAPI, Swagger UI embedded),

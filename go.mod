@@ -3,6 +3,7 @@ module github.com/TacticalDevsBattalion/k2-system-whatsapp
 go 1.27.4
 
 require (
+	github.com/TacticalDevsBattalion/kk-security-lib/go v0.4.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/rabbitmq/amqp091-go v1.16.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
