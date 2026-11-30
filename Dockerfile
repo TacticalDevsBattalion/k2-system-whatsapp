@@ -12,13 +12,17 @@ WORKDIR /src
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPRIVATE=github.com/TacticalDevsBattalion/*
 COPY go.mod go.sum ./
 # kk-security-lib/go (k2security, журнал дій) — приватний репо, Go-проксі в Nexus немає: go бере його з GitHub
-# git-ом за токеном з read-доступом (BuildKit secret: `docker build --secret id=github_token,env=GITHUB_TOKEN …`).
-# Токен — лише змінними git на час цього RUN: ні в шарі, ні в ~/.gitconfig, ні в образі. Інші модулі — proxy.golang.org.
-RUN apk add --no-cache git
-RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked --mount=type=secret,id=github_token,required=true \
+# git-ом по SSH через BuildKit (`docker build --ssh github=<файл ключа> …`): Jenkins — наявний ключ `github-ssh`,
+# CI — deploy key лише на читання kk-security-lib. Ключ — лише сокетом на час цього RUN: ні в шарі, ні в образі.
+# Ключ хоста GitHub закріплено (https://api.github.com/meta → ssh_keys), не довіряємо першому з'єднанню.
+RUN apk add --no-cache git openssh-client \
+    && mkdir -p /etc/ssh \
+    && echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > /etc/ssh/ssh_known_hosts
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked --mount=type=ssh,id=github,required=true \
     GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/github_token)@github.com/TacticalDevsBattalion/.insteadOf" \
+    GIT_CONFIG_KEY_0="url.ssh://git@github.com/TacticalDevsBattalion/.insteadOf" \
     GIT_CONFIG_VALUE_0=https://github.com/TacticalDevsBattalion/ \
+    GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/ssh/ssh_known_hosts" \
     go mod download
 COPY VERSION ./
 COPY cmd ./cmd

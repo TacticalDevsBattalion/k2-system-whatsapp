@@ -55,8 +55,9 @@ Filebeat → `sec-k2audit-*` → Варта: хто, коли, що, стату�
   (`failReason`), `ownerOr503`, валідації, 409 «в дорозі».
 - **Не пишуться:** `/health`, `/health/*`, `/ready`, `/docs…`, `/openapi.json`, `OPTIONS`, `HEAD`.
 - `POST /k2-security/audit` — дії сторінки (лише з `X-K2-Caller`, інакше 401).
-- Модуль приватний: локально `GOPRIVATE=github.com/TacticalDevsBattalion/*`; образ — з BuildKit-секретом
-  `github_token` (див. нижче); CI — секрет `K2_GO_MODULES_TOKEN`.
+- Модуль приватний: локально `GOPRIVATE=github.com/TacticalDevsBattalion/*`; образ — з BuildKit SSH
+  `--ssh github=<файл ключа>` (Jenkins — ключ `github-ssh`, див. нижче); CI — deploy key лише на читання
+  `kk-security-lib`, секрет `K2_GO_MODULES_SSH_KEY`.
 
 ## RabbitMQ events (unchanged from 1.x)
 
@@ -123,8 +124,8 @@ WA_TEST_DATABASE_URL=postgres://wa_reader:…@localhost:5432/whatsapp \
 WA_TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672/ \
   go test -race -tags integration ./...         # + outbox, owner lock, idempotency against real services
 DATABASE_URL=postgres://… go run ./cmd/wa-reader  # then open /qr and scan it
-GITHUB_TOKEN=$(gh auth token) docker build --secret id=github_token,env=GITHUB_TOKEN \
-  --add-host k2:10.20.50.25 --pull -t wa-reader .   # token: read access to kk-security-lib
+docker build --ssh github=$HOME/.ssh/id_ed25519 \
+  --add-host k2:10.20.50.25 --pull -t wa-reader .   # SSH key with read access to kk-security-lib
 ```
 
 Layout: `cmd/wa-reader` (start order, shutdown), `internal/api` (REST, OpenAPI, Swagger UI embedded),

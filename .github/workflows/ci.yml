@@ -47,15 +47,21 @@ jobs:
             -c "create role wa_reader login password 'test'" \
             -c "create schema wa_reader authorization wa_reader" \
             -c "alter role wa_reader set search_path = wa_reader"
-      # kk-security-lib/go — приватний: токен з read-доступом до TacticalDevsBattalion/kk-security-lib
-      # (секрет K2_GO_MODULES_TOKEN), лише для git на час завантаження модулів.
+      # kk-security-lib/go — приватний: deploy key лише на читання TacticalDevsBattalion/kk-security-lib
+      # (секрет K2_GO_MODULES_SSH_KEY), ssh-agent лише на час завантаження модулів; ключ хоста GitHub закріплено.
       - name: Private modules (kk-security-lib)
         env:
           GOPRIVATE: github.com/TacticalDevsBattalion/*
           GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.K2_GO_MODULES_TOKEN }}@github.com/TacticalDevsBattalion/.insteadOf
+          GIT_CONFIG_KEY_0: url.ssh://git@github.com/TacticalDevsBattalion/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/TacticalDevsBattalion/
-        run: go mod download
+          GO_MODULES_SSH_KEY: ${{ secrets.K2_GO_MODULES_SSH_KEY }}
+        run: |
+          eval "$(ssh-agent -s)"
+          printf '%s\n' "$GO_MODULES_SSH_KEY" | ssh-add -
+          mkdir -p ~/.ssh && echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > ~/.ssh/known_hosts
+          GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=yes" go mod download
+          ssh-agent -k
       - name: Vet
         run: go vet ./...
       - name: Unit and integration tests
