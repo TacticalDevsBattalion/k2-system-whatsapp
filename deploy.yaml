@@ -50,12 +50,19 @@ metadata:
   name: ${SERVICE_NAME}
   namespace: ${NAMESPACE}
 spec:
-  replicas: 1
+  # Two replicas, one per contour (zone `office` = awsbackup/mi6-db, zone `gpu` = gpu/worker-1;
+  # decisions/two-contours): the owner of the session lock serves, the other idles as a warm standby
+  # and takes over in ~1 s, so monitoring alerts reach WhatsApp when either contour is down.
+  # Only the owner is Ready, so `kubectl rollout status` would wait forever — the Jenkins deploy only
+  # applies; check with `kubectl get pods` (1/1 ready + 0/1 standby is the healthy state).
+  replicas: 2
   revisionHistoryLimit: 1
   strategy:
-    # Recreate: the old pod releases the session (and the owner lock) before the new one connects.
-    # Even if two ever overlap (a node cut off from the network), the lock keeps the second one on
-    # standby until Postgres drops the first one's connection (~25 s, TCP keepalives on the lock).
+    # Recreate: the old pods release the session (and the owner lock) before the new ones connect.
+    # A rolling update would never finish: a new pod is Ready only once it owns the session, which
+    # the old owner holds. Even if two ever overlap (a node cut off from the network), the lock keeps
+    # the second one on standby until Postgres drops the first one's connection (~25 s, TCP
+    # keepalives on the lock).
     type: Recreate
   selector:
     matchLabels:
@@ -68,10 +75,29 @@ spec:
     spec:
       terminationGracePeriodSeconds: 30
       automountServiceAccountToken: false
-      # Any node will do now that there is no volume; the gpu node stays eligible as in 1.x, and a dead
-      # node is left after 30 s instead of 300.
+      # Any node will do now that there is no volume: one replica per zone, preferably on awsbackup
+      # and worker-1 (gpu and mi6-db are the fallback), and a dead node is left after 30 s instead of 300.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: ${SERVICE_NAME}
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [awsbackup, worker-1]
       tolerations:
         - key: k2.arckos.net/gpu
+          operator: Exists
+          effect: NoSchedule
+        - key: worker-1
           operator: Exists
           effect: NoSchedule
         - key: node.kubernetes.io/not-ready
