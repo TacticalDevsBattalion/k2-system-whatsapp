@@ -42,6 +42,11 @@ Paths, bodies, status codes and error codes (`WA_NOT_LOGGED_IN`, `WA_NOT_READY`,
 this gateway has never seen (for instance one recorded by 1.x) is sent unquoted, as 1.x did with one WhatsApp
 could not find.
 
+`404 WA_CHAT_NOT_FOUND` on a group means WhatsApp says the group does not exist or the account is not in it.
+When WhatsApp does not answer the group lookup (a rate limit, a timeout), the send answers `503 WA_NOT_READY`
+with `Retry-After`: retry it. The joined-groups list is kept 10 minutes, and the last one is used while a failed
+refresh backs off (15 s doubling to 5 min).
+
 No endpoint requires a token: keep the gateway on the internal network.
 
 ## Журнал дій (`k2.audit`, з 2.3.0)

@@ -171,6 +171,8 @@ func failReason(err error) string {
 		return "неправильний id чату"
 	case errors.Is(err, wa.ErrNumberNotFound):
 		return "номер не зареєстровано у WhatsApp"
+	case errors.Is(err, wa.ErrGroupsUnavailable):
+		return "WhatsApp не відповів на перевірку групи — повторити пізніше"
 	case errors.Is(err, wa.ErrChatNotFound):
 		return "чат недоступний прив'язаному акаунту"
 	case errors.Is(err, wa.ErrBadAttachment):

@@ -41,9 +41,11 @@ var (
 	ErrNotReady       = errors.New("whatsapp not ready")
 	ErrNumberNotFound = errors.New("number not on whatsapp")
 	ErrChatNotFound   = errors.New("chat not available")
-	ErrInvalidChatID  = ids.ErrInvalidChatID
-	ErrBadAttachment  = errors.New("bad attachment")
-	ErrEmptyMessage   = errors.New("nothing to send")
+	// ErrGroupsUnavailable: WhatsApp did not answer the group lookup (rate limit, timeout) — retry later.
+	ErrGroupsUnavailable = errors.New("whatsapp group lookup failed")
+	ErrInvalidChatID     = ids.ErrInvalidChatID
+	ErrBadAttachment     = errors.New("bad attachment")
+	ErrEmptyMessage      = errors.New("nothing to send")
 )
 
 // SendError wraps a failed dispatch (502 WA_SEND_FAILED).
@@ -97,7 +99,7 @@ func (m *Manager) SendToChat(ctx context.Context, chatID, text string, files []A
 	switch jid.Server {
 	case types.GroupServer:
 		if _, err := m.groups.get(ctx, cli, jid); err != nil {
-			return SendResult{}, ErrChatNotFound
+			return SendResult{}, err
 		}
 	case types.DefaultUserServer:
 		// A @c.us id the account never talked to still goes out if the number is on WhatsApp.

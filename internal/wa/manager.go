@@ -77,6 +77,7 @@ func NewManager(cfg config.Config, st *store.Store, out Notifier, log *slog.Logg
 	return &Manager{
 		cfg: cfg, st: st, out: out, log: log, waLog: slogAdapter{log.With("module", "whatsmeow")},
 		allow: allow, status: StatusInitializing, statusChg: make(chan struct{}), ctx: context.Background(),
+		groups: groupCache{log: log.With("module", "groups")},
 	}
 }
 

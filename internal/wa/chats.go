@@ -2,6 +2,9 @@ package wa
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -160,42 +163,101 @@ func isAdmin(g *types.GroupInfo, own types.JID, cli *whatsmeow.Client) bool {
 	return false
 }
 
-// groupCache keeps the joined groups for a minute: the send path checks a group id against it,
-// and every lookup is a round trip to WhatsApp otherwise.
+// Freshness of the joined-groups list and the pause after a failed refresh. Every send to a group
+// is checked against the list; asking WhatsApp for all ~600 groups each minute, and again on every
+// send after a failure, got the account rate-limited and every send answered 404 (2026-12-12).
+const (
+	groupsFresh      = 10 * time.Minute
+	groupsRetryFirst = 15 * time.Second
+	groupsRetryMax   = 5 * time.Minute
+)
+
+// groupSource is the part of the WhatsApp client the cache asks (*whatsmeow.Client; a fake in tests).
+type groupSource interface {
+	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
+	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
+}
+
+// groupCache keeps the joined groups: the send path checks a group id against it, and every lookup
+// is a round trip to WhatsApp otherwise. A failed refresh keeps the last list and waits before the
+// next try (15 s, doubling up to 5 min); only with no list at all does it answer ErrGroupsUnavailable.
 type groupCache struct {
 	mu      sync.Mutex
 	at      time.Time
 	byJID   map[types.JID]*types.GroupInfo
 	ordered []*types.GroupInfo
+
+	failedAt time.Time
+	retryIn  time.Duration
+	lastErr  error
+
+	log *slog.Logger
+	now func() time.Time // tests
+}
+
+func (c *groupCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *groupCache) logger() *slog.Logger {
+	if c.log != nil {
+		return c.log
+	}
+	return slog.Default()
 }
 
 // reset forgets the cached groups (a new client may be a different account).
 func (c *groupCache) reset() {
 	c.mu.Lock()
 	c.byJID, c.ordered, c.at = nil, nil, time.Time{}
+	c.failedAt, c.retryIn, c.lastErr = time.Time{}, 0, nil
 	c.mu.Unlock()
 }
 
-func (c *groupCache) all(ctx context.Context, cli *whatsmeow.Client) ([]*types.GroupInfo, error) {
+func (c *groupCache) all(ctx context.Context, src groupSource) ([]*types.GroupInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if time.Since(c.at) < time.Minute && c.byJID != nil {
+	now := c.clock()
+	if c.byJID != nil && now.Sub(c.at) < groupsFresh {
 		return c.ordered, nil
 	}
-	groups, err := cli.GetJoinedGroups(ctx)
+	if c.lastErr != nil && now.Sub(c.failedAt) < c.retryIn {
+		if c.byJID != nil {
+			return c.ordered, nil // stale, but the groups an account is in rarely change
+		}
+		return nil, c.lastErr
+	}
+	groups, err := src.GetJoinedGroups(ctx)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err() // the caller gave up: says nothing about WhatsApp
+		}
+		c.retryIn = min(max(2*c.retryIn, groupsRetryFirst), groupsRetryMax)
+		c.failedAt = now
+		c.lastErr = fmt.Errorf("%w: %v", ErrGroupsUnavailable, err)
+		c.logger().Warn("Joined groups not refreshed", "err", err, "stale", c.byJID != nil,
+			"groups", len(c.ordered), "retryIn", c.retryIn.String())
+		if c.byJID != nil {
+			return c.ordered, nil
+		}
+		return nil, c.lastErr
 	}
 	c.byJID = make(map[types.JID]*types.GroupInfo, len(groups))
 	for _, g := range groups {
 		c.byJID[g.JID] = g
 	}
-	c.ordered, c.at = groups, time.Now()
+	c.ordered, c.at = groups, now
+	c.failedAt, c.retryIn, c.lastErr = time.Time{}, 0, nil
 	return groups, nil
 }
 
-func (c *groupCache) get(ctx context.Context, cli *whatsmeow.Client, jid types.JID) (*types.GroupInfo, error) {
-	if _, err := c.all(ctx, cli); err != nil {
+// get answers the group, ErrChatNotFound when WhatsApp says the account is not in it (or it does
+// not exist), ErrGroupsUnavailable when WhatsApp did not answer.
+func (c *groupCache) get(ctx context.Context, src groupSource, jid types.JID) (*types.GroupInfo, error) {
+	if _, err := c.all(ctx, src); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
@@ -205,5 +267,24 @@ func (c *groupCache) get(ctx context.Context, cli *whatsmeow.Client, jid types.J
 		return g, nil
 	}
 	// Joined since the last refresh: ask for this one group.
-	return cli.GetGroupInfo(ctx, jid)
+	g, err := src.GetGroupInfo(ctx, jid)
+	switch {
+	case errors.Is(err, whatsmeow.ErrGroupNotFound), errors.Is(err, whatsmeow.ErrNotInGroup):
+		return nil, ErrChatNotFound
+	case err != nil:
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.logger().Warn("Group info not fetched", "chatId", jid.String(), "err", err)
+		return nil, fmt.Errorf("%w: %v", ErrGroupsUnavailable, err)
+	}
+	c.mu.Lock()
+	if c.byJID != nil {
+		if _, had := c.byJID[g.JID]; !had {
+			c.byJID[g.JID] = g
+			c.ordered = append(c.ordered, g)
+		}
+	}
+	c.mu.Unlock()
+	return g, nil
 }
