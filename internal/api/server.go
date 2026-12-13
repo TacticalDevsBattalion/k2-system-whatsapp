@@ -563,6 +563,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			"Not a WhatsApp chat id. Expected '<id>@c.us' (one-to-one), '<id>@g.us' (group), '<id>@lid', '<id>@newsletter' or '<id>@broadcast'.", nil)
 	case errors.Is(err, wa.ErrNumberNotFound):
 		writeErr(w, http.StatusNotFound, "WA_NUMBER_NOT_FOUND", "Phone number is not registered on WhatsApp", nil)
+	case errors.Is(err, wa.ErrGroupsUnavailable):
+		w.Header().Set("Retry-After", "30")
+		writeErr(w, http.StatusServiceUnavailable, "WA_NOT_READY",
+			"WhatsApp did not answer the group lookup. Retry shortly.", nil)
 	case errors.Is(err, wa.ErrChatNotFound):
 		writeErr(w, http.StatusNotFound, "WA_CHAT_NOT_FOUND", "Chat is not available to the linked WhatsApp account", nil)
 	case errors.Is(err, wa.ErrBadAttachment):
