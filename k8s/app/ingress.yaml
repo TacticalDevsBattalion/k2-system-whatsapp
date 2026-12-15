@@ -1,0 +1,27 @@
+---
+# External access: QR login (${BASE_PATH}/qr), Swagger (${BASE_PATH}/docs) and the API for callers
+# outside the cluster. In-cluster callers use the Service above.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ${SERVICE_NAME}
+  namespace: ${NAMESPACE}
+  annotations:
+    cert-manager.io/cluster-issuer: k2-intermediate-issuer
+spec:
+  ingressClassName: haproxy
+  tls:
+    - hosts:
+        - ${HOST}
+      secretName: ${SERVICE_NAME}-tls-secret
+  rules:
+    - host: "${HOST}"
+      http:
+        paths:
+          - path: ${BASE_PATH}
+            pathType: Prefix
+            backend:
+              service:
+                name: ${SERVICE_NAME}
+                port:
+                  number: 3000

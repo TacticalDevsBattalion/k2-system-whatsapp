@@ -1,0 +1,24 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${SERVICE_NAME}-config
+  namespace: ${NAMESPACE}
+data:
+  PORT: "3000"
+  PATH_BASE: ${BASE_PATH}
+  # «Try it out» Документації API: CORS (з credentials) лише для цього origin, без сторінок /docs і спеки.
+  API_DOCS_ORIGIN: https://api-docs.kub.k2.lan
+  LOG_LEVEL: "info"
+  # service.environment у журналі дій (k2.audit → sec-k2audit-*), як у подіях безпеки інших застосунків.
+  K2_ENVIRONMENT: "prod"
+  # Names the session (and its owner lock). Two instances with different ids keep separate devices.
+  WHATSAPP_CLIENT_ID: "default"
+  # Minimum gap between outbound messages (ban risk).
+  WHATSAPP_MESSAGE_DELAY_MS: "3000"
+  # How the device shows on the phone under "Linked devices".
+  WHATSAPP_DEVICE_NAME: "K2 WhatsApp Gateway"
+  # Messages (for replies, edits, deletions, retries) and published events are kept this long.
+  WHATSAPP_HISTORY_RETENTION_SEC: "604800"
+  # Soft heap ceiling for the Go runtime, under resources.limits.memory.
+  GOMEMLIMIT: "200MiB"

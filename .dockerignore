@@ -3,6 +3,6 @@
 *.md
 .env
 .env.*
-deploy.yaml
+k8s/
 changelog
 docs
