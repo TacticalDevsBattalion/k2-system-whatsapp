@@ -112,7 +112,7 @@ is sent or published before that, so two owners never overlap. If Postgres stays
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | — (required) | Postgres DSN; tables go to the role's `search_path` |
-| `K2_ENVIRONMENT` | `development` | `service.environment` in the `k2.audit` journal (`prod` in `deploy.yaml`) |
+| `K2_ENVIRONMENT` | `development` | `service.environment` in the `k2.audit` journal (`prod` in `k8s/`) |
 | `PORT`, `PATH_BASE`, `LOG_LEVEL` | `3000`, `""`, `info` | `PATH_BASE` is stripped like ASP.NET `UsePathBase` |
 | `API_DOCS_ORIGIN` | `""` | exact origin of the API docs site (`https://api-docs.kub.k2.lan`): CORS with credentials for it only, on the API routes (not `/docs`, `/openapi.json`); empty = no CORS |
 | `WHATSAPP_CLIENT_ID` | `default` | names the session and its owner lock |

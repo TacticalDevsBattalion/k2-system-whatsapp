@@ -1,0 +1,25 @@
+# =============================================================================
+# WhatsApp API Gateway 2.x (Go, whatsmeow) — Kubernetes deployment
+# -----------------------------------------------------------------------------
+# Applied by Jenkins (k2App): the variables (NAMESPACE, SERVICE_NAME, REPOSITORY, HOST, BASE_PATH, IMAGE_TAG)
+# are filled in every k8s/ file, then kubectl kustomize k8s/ + kubectl apply.
+#
+# What changed from 1.x:
+#   * No browser and no volume. The WhatsApp session, the idempotency keys, the message cache and the
+#     outbox of RabbitMQ events live in Postgres (pg-whatsapp, role/schema wa_reader). The pod can
+#     start on any node; nothing has to be moved or replicated. The old whatsapp-data-lh claim is no
+#     longer described here — kubectl apply (no --prune) leaves it; delete it by hand once 2.x is
+#     settled and 1.x will not be rolled back to (rolling back needs that volume: 1.x's session).
+#   * DATABASE_URL comes from Secret wa-reader-db, made by ~/k2-security/pg-roles/wa-reader-pg-whatsapp.sh
+#     on master (sslmode=verify-full; since 2026-11-22 pg-whatsapp's certificate is from the k2 CA, trusted
+#     through the image's system store — no CA ConfigMap; NetworkPolicy
+#     database/allow-wa-reader-to-pg-whatsapp). It points straight at pg-whatsapp-rw, NOT pgbouncer:
+#     the single-owner lock is a session advisory lock.
+#   * Only the owner of that lock connects WhatsApp; readiness (/health/owner) is true only there, so
+#     the Service never sends traffic to a replica that does not hold the session.
+#   * Memory: ~10–30 MiB in use (was 2–4 GiB with Chromium).
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - app
