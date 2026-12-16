@@ -20,5 +20,10 @@ data:
   WHATSAPP_DEVICE_NAME: "K2 WhatsApp Gateway"
   # Messages (for replies, edits, deletions, retries) and published events are kept this long.
   WHATSAPP_HISTORY_RETENTION_SEC: "604800"
+  # Вузли, де має жити сесія: поруч із базою (ключі whatsmeow у pg-apps, primary в офісі). З worker-1
+  # кожна відправка ходить у базу через WAN: медіа ~120 с, 502 «failed to save identity». Під на іншому
+  # вузлі бере сесію, лише коли резерву звідси немає (чи він 60 с не може стартувати), а власником віддає її,
+  # щойно резерв звідси простоїть 10 с. Порожньо — усі репліки рівні.
+  OWNER_PREFERRED_NODES: "awsbackup"
   # Soft heap ceiling for the Go runtime, under resources.limits.memory.
   GOMEMLIMIT: "200MiB"

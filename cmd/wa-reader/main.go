@@ -117,7 +117,10 @@ func run() error {
 			// A short cap: once Postgres is back the session resumes within seconds.
 			Backoff: dbretry.Backoff{Initial: time.Second, Max: 5 * time.Second},
 		}, func(ctx context.Context, onWait func()) (owner.Lock, error) {
-			l, err := st.AcquireOwnerLock(ctx, cfg.ClientID, onWait)
+			l, err := st.AcquireOwnerLockWith(ctx, cfg.ClientID, onWait, store.OwnerPreference{
+				Enabled: cfg.Owner.Enabled(), Preferred: cfg.Owner.Preferred(), Grace: cfg.Owner.Grace,
+				HandoverAfter: cfg.Owner.HandoverAfter, HandoverCooldown: cfg.Owner.HandoverCooldown,
+			})
 			if err != nil {
 				return nil, err // not a typed nil in the interface
 			}

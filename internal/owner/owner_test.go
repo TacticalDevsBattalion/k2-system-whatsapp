@@ -27,14 +27,18 @@ type fakeLock struct {
 	cause    error
 	released chan struct{}
 	once     sync.Once
+	handover chan struct{}
 }
 
-func newLock() *fakeLock { return &fakeLock{lost: make(chan struct{}), released: make(chan struct{})} }
+func newLock() *fakeLock {
+	return &fakeLock{lost: make(chan struct{}), released: make(chan struct{}), handover: make(chan struct{})}
+}
 
-func (l *fakeLock) Lost() <-chan struct{} { return l.lost }
-func (l *fakeLock) Cause() error          { return l.cause }
-func (l *fakeLock) Release()              { l.once.Do(func() { close(l.released) }) }
-func (l *fakeLock) lose(err error)        { l.cause = err; close(l.lost) }
+func (l *fakeLock) Lost() <-chan struct{}     { return l.lost }
+func (l *fakeLock) Cause() error              { return l.cause }
+func (l *fakeLock) Handover() <-chan struct{} { return l.handover }
+func (l *fakeLock) Release()                  { l.once.Do(func() { close(l.released) }) }
+func (l *fakeLock) lose(err error)            { l.cause = err; close(l.lost) }
 
 // world records what Run does and fails the test if owned work could overlap a lock attempt.
 type world struct {
@@ -276,5 +280,33 @@ func TestStandbyIsNotAnOutage(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHandoverStepsDownAndWaitsAgain(t *testing.T) {
+	w := newWorld(t)
+	w.script = []func() (*fakeLock, error){ok, ok}
+	cancel, done := run(w, fast)
+	first := waitLock(t, w)
+	waitOwner(t, w, 1)
+
+	close(first.handover)
+	second := waitLock(t, w)
+	waitOwner(t, w, 3) // true, false (stepped down), true
+	select {
+	case <-first.released:
+	default:
+		t.Fatal("handed-over lock not released")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	<-second.released
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.starts != 2 || w.stops != 2 || w.running {
+		t.Fatalf("starts=%d stops=%d running=%v", w.starts, w.stops, w.running)
 	}
 }

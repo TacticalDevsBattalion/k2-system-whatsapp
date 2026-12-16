@@ -140,6 +140,34 @@ type OwnerLock struct {
 	lost chan struct{}
 	// cause is written by watch before it closes lost.
 	cause error
+	// handover is closed when a preferred replica has been standing by long enough: this
+	// (non-preferred) owner should stop and let it take the session. Never closed when the
+	// preference is off or this replica is preferred.
+	handover     chan struct{}
+	handoverOnce sync.Once
+	yield        *yieldCheck // nil: never hands over
+}
+
+// Handover is closed when a preferred replica is standing by and this owner should hand the session
+// over (stop, release the lock). Only a non-preferred owner ever sees it closed.
+func (l *OwnerLock) Handover() <-chan struct{} { return l.handover }
+
+// OwnerPreference makes the session settle on preferred replicas (those next to the database):
+// a non-preferred replica takes the lock only when no preferred one stands by (or after Grace),
+// and a non-preferred owner hands the session over once a preferred one has stood by for
+// HandoverAfter. Zero value: off, every replica is equal (as before).
+type OwnerPreference struct {
+	Enabled   bool
+	Preferred bool
+	// Grace: how long a non-preferred replica defers to a standing-by preferred one before it
+	// takes a free lock anyway (the preferred one cannot start the session).
+	Grace time.Duration
+	// HandoverAfter: how long a preferred replica must stand by before a non-preferred owner
+	// hands over (a short blip of a starting pod does not move the session).
+	HandoverAfter time.Duration
+	// HandoverCooldown: after a non-preferred replica took the lock because Grace ran out, it does
+	// not hand over again for this long (no flapping while the preferred one keeps failing).
+	HandoverCooldown time.Duration
 }
 
 // Lost is closed when the lock's connection dies or the lock is found gone; the holder must stop
@@ -164,6 +192,11 @@ const (
 // AcquireOwnerLock blocks until the lock for clientID is free or ctx ends. onWait is called once
 // if the lock is busy, so the caller can say why it is not starting.
 func (s *Store) AcquireOwnerLock(ctx context.Context, clientID string, onWait func()) (*OwnerLock, error) {
+	return s.AcquireOwnerLockWith(ctx, clientID, onWait, OwnerPreference{})
+}
+
+// AcquireOwnerLockWith is AcquireOwnerLock with a node preference (see OwnerPreference).
+func (s *Store) AcquireOwnerLockWith(ctx context.Context, clientID string, onWait func(), pref OwnerPreference) (*OwnerLock, error) {
 	// Each round trip is bounded: while Postgres is away (a primary restart) the caller retries,
 	// and an unreachable address must fail in seconds, not after the kernel's SYN retries.
 	cctx, cancel := context.WithTimeout(ctx, lockConnectTimeout)
@@ -179,18 +212,55 @@ func (s *Store) AcquireOwnerLock(ctx context.Context, clientID string, onWait fu
 		return nil, fmt.Errorf("lock keepalives: %w", err)
 	}
 	key := lockKey(clientID)
-	waited := false
-	for {
-		var ok bool
+	waitKey := standbyKey(clientID)
+	fail := func(what string, err error) (*OwnerLock, error) {
+		_ = conn.Close(context.Background())
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	// A preferred replica marks itself as standing by (a second advisory lock on the same
+	// connection) so that non-preferred replicas defer to it and a non-preferred owner hands over.
+	marked := false
+	if pref.Enabled && pref.Preferred {
 		qctx, qcancel := context.WithTimeout(ctx, lockQueryTimeout)
-		err := conn.QueryRow(qctx, `select pg_try_advisory_lock($1)`, key).Scan(&ok)
+		err := conn.QueryRow(qctx, `select pg_try_advisory_lock($1)`, waitKey).Scan(&marked)
 		qcancel()
 		if err != nil {
-			_ = conn.Close(context.Background())
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			return fail("standby mark", err)
+		}
+	}
+	waited := false
+	var deferSince time.Time // non-preferred: since when a preferred replica stands by
+	graceTaken := false
+	for {
+		try := true
+		if pref.Enabled && !pref.Preferred {
+			held, err := otherHolds(ctx, conn, waitKey)
+			if err != nil {
+				return fail("standby check", err)
 			}
-			return nil, fmt.Errorf("advisory lock: %w", err)
+			switch {
+			case !held:
+				deferSince = time.Time{}
+			case deferSince.IsZero():
+				deferSince = time.Now()
+				try = false
+			case time.Since(deferSince) < pref.Grace:
+				try = false
+			default:
+				graceTaken = true
+			}
+		}
+		var ok bool
+		if try {
+			qctx, qcancel := context.WithTimeout(ctx, lockQueryTimeout)
+			err := conn.QueryRow(qctx, `select pg_try_advisory_lock($1)`, key).Scan(&ok)
+			qcancel()
+			if err != nil {
+				return fail("advisory lock", err)
+			}
 		}
 		if ok {
 			break
@@ -206,9 +276,50 @@ func (s *Store) AcquireOwnerLock(ctx context.Context, clientID string, onWait fu
 		case <-time.After(2 * time.Second):
 		}
 	}
-	l := &OwnerLock{conn: conn, lost: make(chan struct{})}
+	if marked {
+		// Owner now: the standby mark has done its job.
+		qctx, qcancel := context.WithTimeout(ctx, lockQueryTimeout)
+		_, err := conn.Exec(qctx, `select pg_advisory_unlock($1)`, waitKey)
+		qcancel()
+		if err != nil {
+			return fail("standby unmark", err)
+		}
+	}
+	l := &OwnerLock{conn: conn, lost: make(chan struct{}), handover: make(chan struct{})}
+	if pref.Enabled && !pref.Preferred {
+		l.yield = &yieldCheck{key: waitKey, after: pref.HandoverAfter}
+		if graceTaken {
+			l.yield.notBefore = time.Now().Add(pref.HandoverCooldown)
+		}
+	}
 	go l.watch()
 	return l, nil
+}
+
+// yieldCheck is a non-preferred owner's watch for a preferred replica standing by.
+type yieldCheck struct {
+	key       int64
+	after     time.Duration
+	notBefore time.Time // no handover before this (cooldown after a grace takeover)
+	since     time.Time // the preferred replica has stood by since
+}
+
+// otherHolds reports whether another backend holds advisory lock key (bigint form).
+func otherHolds(ctx context.Context, conn *pgx.Conn, key int64) (bool, error) {
+	qctx, cancel := context.WithTimeout(ctx, lockQueryTimeout)
+	defer cancel()
+	hi, lo := splitKey(key)
+	var held bool
+	err := conn.QueryRow(qctx, `select exists(select 1 from pg_locks where locktype = 'advisory' and granted
+		and objsubid = 1 and classid = $1::bigint::oid and objid = $2::bigint::oid and pid <> pg_backend_pid())`,
+		hi, lo).Scan(&held)
+	return held, err
+}
+
+// splitKey is how pg_locks shows a bigint advisory key: classid = high 32 bits, objid = low 32.
+func splitKey(key int64) (hi, lo int64) {
+	u := uint64(key)
+	return int64(u >> 32), int64(u & 0xffffffff)
 }
 
 // watch checks that the lock is still held by this very backend: a dead
@@ -239,6 +350,28 @@ func (l *OwnerLock) watch() {
 			l.cause = errors.New("advisory lock no longer held by this backend")
 			return
 		}
+		if l.yield != nil {
+			l.checkYield()
+		}
+	}
+}
+
+// checkYield closes handover once a preferred replica has stood by for yield.after.
+func (l *OwnerLock) checkYield() {
+	y := l.yield
+	if time.Now().Before(y.notBefore) {
+		return
+	}
+	l.mu.Lock()
+	held, err := otherHolds(context.Background(), l.conn, y.key)
+	l.mu.Unlock()
+	switch {
+	case err != nil || !held:
+		y.since = time.Time{} // a failed check is not a reason to move the session
+	case y.since.IsZero():
+		y.since = time.Now()
+	case time.Since(y.since) >= y.after:
+		l.handoverOnce.Do(func() { close(l.handover) })
 	}
 }
 
@@ -250,6 +383,15 @@ func (l *OwnerLock) Release() {
 
 // LockKey is the advisory lock key of clientID's owner lock (exported for tests and diagnostics).
 func LockKey(clientID string) int64 { return lockKey(clientID) }
+
+// StandbyKey is the advisory key a preferred standby holds while it waits (exported for tests).
+func StandbyKey(clientID string) int64 { return standbyKey(clientID) }
+
+func standbyKey(clientID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("k2-wa-reader/" + clientID + "/preferred-standby"))
+	return int64(h.Sum64())
+}
 
 func lockKey(clientID string) int64 {
 	h := fnv.New64a()

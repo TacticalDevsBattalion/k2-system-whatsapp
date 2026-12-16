@@ -98,6 +98,14 @@ but only the holder of a Postgres **session advisory lock** (keyed by `WHATSAPP_
 drains the outbox; readiness is true only there. When the owner stops, a standby takes over in about a second
 (measured: 1.1 s). This is why `DATABASE_URL` must reach Postgres directly, not through pgbouncer in transaction mode.
 
+**Preferred nodes** (2.5.0). The session keys live in Postgres, and every send makes many round trips to it, so the
+owner should run next to the database. With `OWNER_PREFERRED_NODES` set (and `NODE_NAME` from the downward API), a
+standby on a preferred node marks itself with a second advisory lock while it waits. A replica on another node does
+not take a free lock while such a standby exists (unless it has failed to start for `OWNER_PREFERRED_GRACE_MS`), and
+an owner on another node hands the session over once a preferred standby has waited `OWNER_HANDOVER_AFTER_MS` — the
+usual stop (work first, then the lock), no QR. After a grace takeover it does not hand over again for
+`OWNER_HANDOVER_COOLDOWN_MS`. Empty list: all replicas are equal.
+
 **Postgres going away** (a CNPG primary restart or switchover) does not stop the process (2.1.2). At start the
 first connection is retried for `DATABASE_CONNECT_RETRY_MS`. Only temporary errors are retried: refused or reset
 connections, timeouts, DNS, SQLSTATE `08…` and `57P01`–`57P03`. A wrong password, a missing database or a
@@ -116,6 +124,8 @@ is sent or published before that, so two owners never overlap. If Postgres stays
 | `PORT`, `PATH_BASE`, `LOG_LEVEL` | `3000`, `""`, `info` | `PATH_BASE` is stripped like ASP.NET `UsePathBase` |
 | `API_DOCS_ORIGIN` | `""` | exact origin of the API docs site (`https://api-docs.kub.k2.lan`): CORS with credentials for it only, on the API routes (not `/docs`, `/openapi.json`); empty = no CORS |
 | `WHATSAPP_CLIENT_ID` | `default` | names the session and its owner lock |
+| `OWNER_PREFERRED_NODES`, `NODE_NAME` | `""`, — | nodes the session should live on (comma-separated) and this pod's node; empty list = off |
+| `OWNER_PREFERRED_GRACE_MS`, `OWNER_HANDOVER_AFTER_MS`, `OWNER_HANDOVER_COOLDOWN_MS` | 60000, 10000, 600000 | defer to a preferred standby; hand over after it waited; no handover after a grace takeover |
 | `DATABASE_CONNECT_RETRY_MS`, `DATABASE_OUTAGE_MAX_MS` | 60000, 300000 | how long Postgres may be away at start; at run time, before the process exits |
 | `WHATSAPP_MESSAGE_DELAY_MS` | `3000` | minimum gap between outbound messages |
 | `WHATSAPP_LOGIN_WAIT_MS` | `60000` | how long `POST /session/login` waits for a QR |
