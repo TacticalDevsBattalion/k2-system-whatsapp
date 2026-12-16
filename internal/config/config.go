@@ -45,7 +45,36 @@ type Config struct {
 	// retry is let through (the process that claimed it is presumed dead).
 	InFlightTimeout time.Duration
 
+	// Owner: on which nodes the session should live (next to the database). OWNER_PREFERRED_NODES
+	// lists them (comma-separated); NODE_NAME (downward API) says where this pod runs. Empty list:
+	// off, every replica is equal.
+	Owner OwnerConfig
+
 	Rabbit RabbitConfig
+}
+
+type OwnerConfig struct {
+	PreferredNodes   []string
+	NodeName         string
+	Grace            time.Duration
+	HandoverAfter    time.Duration
+	HandoverCooldown time.Duration
+}
+
+// Enabled reports whether a node preference is configured.
+func (o OwnerConfig) Enabled() bool { return len(o.PreferredNodes) > 0 }
+
+// Preferred reports whether this pod's node is a preferred one (always true when off).
+func (o OwnerConfig) Preferred() bool {
+	if !o.Enabled() {
+		return true
+	}
+	for _, n := range o.PreferredNodes {
+		if n == o.NodeName {
+			return true
+		}
+	}
+	return false
 }
 
 type RabbitConfig struct {
@@ -75,6 +104,13 @@ func Load() (Config, error) {
 		MessageTTL:           time.Duration(num("WHATSAPP_HISTORY_RETENTION_SEC", 7*24*3600)) * time.Second,
 		IdempotencyTTL:       ms("IDEMPOTENCY_TTL_MS", 7*24*3600*1000),
 		InFlightTimeout:      ms("IDEMPOTENCY_IN_FLIGHT_TIMEOUT_MS", 5*60*1000),
+		Owner: OwnerConfig{
+			PreferredNodes:   list("OWNER_PREFERRED_NODES"),
+			NodeName:         strings.TrimSpace(os.Getenv("NODE_NAME")),
+			Grace:            ms("OWNER_PREFERRED_GRACE_MS", 60000),
+			HandoverAfter:    ms("OWNER_HANDOVER_AFTER_MS", 10000),
+			HandoverCooldown: ms("OWNER_HANDOVER_COOLDOWN_MS", 10*60*1000),
+		},
 		Rabbit: RabbitConfig{
 			URL:            strings.TrimSpace(os.Getenv("RABBITMQ_URL")),
 			Exchange:       str("RABBITMQ_EXCHANGE", "whatsapp.messages"),

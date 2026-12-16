@@ -25,6 +25,9 @@ type Lock interface {
 	Lost() <-chan struct{}
 	// Cause says why it was lost; nil before that.
 	Cause() error
+	// Handover is closed when a preferred replica stands by and this owner should step down
+	// (stop the work, release the lock, wait for the lock again). May be nil: never.
+	Handover() <-chan struct{}
 	Release()
 }
 
@@ -127,6 +130,10 @@ func Run(ctx context.Context, cfg Config, lock Locker, s Session, setOwner func(
 			lostAt = time.Now()
 			outageSince = lostAt
 			log.Error("Lost the owner lock; WhatsApp session paused until it is re-acquired", "err", l.Cause())
+			stop()
+		case <-l.Handover():
+			// Not an outage: a replica next to the database stands by and takes the session in seconds.
+			log.Info("A preferred replica is standing by; handing the WhatsApp session over")
 			stop()
 		}
 	}
